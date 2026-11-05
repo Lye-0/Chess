@@ -3,12 +3,15 @@ import type { ShiftRequestSettings } from "./shiftRequestSettings";
 import type { ShiftSlot } from "./shiftSlots";
 import type { OrganizationPosition } from "./managerOrganizations";
 import type { CompatibilityScores } from "./compatibilities";
+import type { CompatibilitySettings } from "./compatibilitySettings";
 
 export type EmployeeShiftData = {
+  payrollEnabled: boolean;
   requests: ShiftRequest[];
   slots: ShiftSlot[];
   positions: OrganizationPosition[];
   shiftRequestSettings: ShiftRequestSettings;
+  compatibilitySettings: CompatibilitySettings;
 };
 
 export type EmployeeCompatibilityData = {
@@ -20,13 +23,20 @@ export type EmployeeCompatibilityTarget = {
   name: string;
 };
 
+export class EmployeeApiError extends Error {
+  constructor(message: string, public readonly code?: string) {
+    super(message);
+    this.name = "EmployeeApiError";
+  }
+}
+
 async function readApiResponse<T>(response: Response, fallbackMessage: string) {
   const result = (await response.json().catch(() => null)) as
-    | (T & { error?: string })
+    | (T & { error?: string; code?: string })
     | null;
 
   if (!response.ok || !result) {
-    throw new Error(result?.error ?? fallbackMessage);
+    throw new EmployeeApiError(result?.error ?? fallbackMessage, result?.code);
   }
 
   return result as T;

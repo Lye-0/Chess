@@ -1,4 +1,5 @@
 import {
+  collection,
   doc,
   onSnapshot,
   serverTimestamp,
@@ -10,10 +11,12 @@ import {
 import { db } from "./firebase";
 import { defaultOrganizationId } from "./people";
 import type { ShiftRequest } from "./shiftRequests";
+import { normalizeEmployeePayroll, type EmployeePayrollSettings } from "./employeePayroll";
 
 export const employmentTypes = ["正社員", "アルバイト", "契約社員"];
 
 export type PayrollSettings = {
+  employeePayroll?: Record<string, EmployeePayrollSettings>;
   hourlyRates: Record<string, number>;
   nightStartTime: string;
   nightEndTime: string;
@@ -21,6 +24,7 @@ export type PayrollSettings = {
 };
 
 export type PayrollSnapshot = {
+  payrollEnabled?: boolean;
   employmentType: string;
   hourlyRate: number;
   nightStartTime: string;
@@ -29,6 +33,7 @@ export type PayrollSnapshot = {
 };
 
 export type ShiftPayroll = {
+  isPayCalculated: boolean;
   hourlyRate: number;
   totalMinutes: number;
   regularMinutes: number;
@@ -43,6 +48,7 @@ export type ShiftPayroll = {
 
 export type EmployeePayrollSummary = Pick<
   ShiftPayroll,
+  | "isPayCalculated"
   | "totalMinutes"
   | "scheduledPay"
   | "calculatedPay"
@@ -55,6 +61,7 @@ export type EmployeePayrollSummary = Pick<
 type ShiftPayrollRequest = Pick<
   ShiftRequest,
   | "date"
+  | "employeeId"
   | "startTime"
   | "endTime"
   | "employmentType"
@@ -109,6 +116,7 @@ export function normalizePayrollSnapshot(data: unknown): PayrollSnapshot | null 
 
   return {
     employmentType,
+    payrollEnabled: snapshot.payrollEnabled !== false,
     hourlyRate,
     nightStartTime,
     nightEndTime,
@@ -119,14 +127,18 @@ export function normalizePayrollSnapshot(data: unknown): PayrollSnapshot | null 
 export function createPayrollSnapshot(
   employmentType: string,
   settings: PayrollSettings,
+  employee?: { payrollMode?: unknown; hourlyRate?: unknown },
 ): PayrollSnapshot {
   const normalizedEmploymentType = employmentType.trim();
+  const employeePayroll = normalizeEmployeePayroll(employee);
   const hourlyRate = Number(
-    settings.hourlyRates[normalizedEmploymentType] ?? 0,
+    employeePayroll.payrollMode === "disabled" ? 0
+      : employeePayroll.hourlyRate ?? settings.hourlyRates[normalizedEmploymentType] ?? 0,
   );
 
   return {
     employmentType: normalizedEmploymentType,
+    payrollEnabled: employeePayroll.payrollMode !== "disabled",
     hourlyRate:
       Number.isFinite(hourlyRate) && hourlyRate >= 0 ? hourlyRate : 0,
     nightStartTime: settings.nightStartTime,
@@ -291,13 +303,15 @@ function resolvePayrollCalculationContext(
   request: ShiftPayrollRequest,
   settings: PayrollSettings,
 ) {
-  const snapshot = request.payrollSnapshot;
-
-  if (!snapshot) {
-    return { request, settings };
-  }
+  const employeePayroll = settings.employeePayroll?.[request.employeeId];
+  const snapshot = request.payrollSnapshot ?? createPayrollSnapshot(
+    request.employmentType,
+    settings,
+    employeePayroll,
+  );
 
   return {
+    payrollEnabled: employeePayroll?.payrollMode !== "disabled" && snapshot.payrollEnabled !== false,
     request: {
       ...request,
       employmentType: snapshot.employmentType,
@@ -318,6 +332,7 @@ export function calculateScheduledShiftPayroll(
   settings: PayrollSettings,
 ): ShiftPayroll {
   const context = resolvePayrollCalculationContext(request, settings);
+  if (!context.payrollEnabled) return uncalculatedShiftPayroll(request, true);
   const scheduledPayroll = calculateBaseShiftPayroll(
     context.request,
     context.settings,
@@ -325,6 +340,7 @@ export function calculateScheduledShiftPayroll(
 
   return {
     ...scheduledPayroll,
+    isPayCalculated: true,
     scheduledPay: scheduledPayroll.totalPay,
     calculatedPay: scheduledPayroll.totalPay,
     actualPay: null,
@@ -362,13 +378,36 @@ export function subscribePayrollSettings(
   onError?: (error: FirestoreError) => void,
   organizationId = defaultOrganizationId,
 ): Unsubscribe {
-  return onSnapshot(
+  let settings: PayrollSettings | null = null;
+  let employees: PayrollSettings["employeePayroll"] | null = null;
+  const emit = () => {
+    if (settings && employees) onNext({ ...settings, employeePayroll: employees });
+  };
+  const unsubscribeSettings = onSnapshot(
     getPayrollSettingsDocument(organizationId),
     (snapshot) => {
-      onNext(normalizePayrollSettings(snapshot.data()));
+      settings = normalizePayrollSettings(snapshot.data());
+      emit();
     },
     onError,
   );
+  const unsubscribeEmployees = onSnapshot(
+    collection(db, "organizations", organizationId, "employees"),
+    (snapshot) => {
+      employees = Object.fromEntries(
+        snapshot.docs.map((employee) => [
+          String(employee.data().employeeId ?? employee.id),
+          normalizeEmployeePayroll(employee.data()),
+        ]),
+      );
+      emit();
+    },
+    onError,
+  );
+  return () => {
+    unsubscribeSettings();
+    unsubscribeEmployees();
+  };
 }
 
 export async function updatePayrollSettings(
@@ -390,6 +429,7 @@ export function calculateShiftPayroll(
   settings: PayrollSettings,
 ): ShiftPayroll {
   const context = resolvePayrollCalculationContext(request, settings);
+  if (!context.payrollEnabled) return uncalculatedShiftPayroll(request);
   const scheduledPayroll = calculateBaseShiftPayroll(
     context.request,
     context.settings,
@@ -403,6 +443,7 @@ export function calculateShiftPayroll(
 
   return {
     ...calculatedPayroll,
+    isPayCalculated: true,
     totalPay: actualPay ?? calculatedPayroll.totalPay,
     scheduledPay: scheduledPayroll.totalPay,
     calculatedPay: calculatedPayroll.totalPay,
@@ -416,6 +457,7 @@ export function toEmployeePayrollSummary(
   payroll: ShiftPayroll,
 ): EmployeePayrollSummary {
   return {
+    isPayCalculated: payroll.isPayCalculated,
     totalMinutes: payroll.totalMinutes,
     scheduledPay: payroll.scheduledPay,
     calculatedPay: payroll.calculatedPay,
@@ -436,6 +478,26 @@ export function sumShiftPay(
   );
 }
 
-export function formatCurrency(amount: number) {
+export function formatCurrency(amount: number, enabled = true) {
+  if (!enabled) return "—";
   return `¥${Math.round(amount).toLocaleString()}`;
+}
+
+function uncalculatedShiftPayroll(request: ShiftPayrollRequest, scheduled = false): ShiftPayroll {
+  const totalMinutes = scheduled
+    ? calculateScheduledShiftWorkMinutes(request)
+    : calculateShiftWorkMinutes(request);
+  return {
+    isPayCalculated: false,
+    hourlyRate: 0,
+    totalMinutes,
+    regularMinutes: totalMinutes,
+    nightMinutes: 0,
+    totalPay: 0,
+    scheduledPay: 0,
+    calculatedPay: 0,
+    actualPay: null,
+    usesActualTime: !scheduled && hasActualTimeRange(request),
+    usesActualPay: false,
+  };
 }

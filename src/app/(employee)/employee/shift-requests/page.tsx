@@ -300,7 +300,7 @@ function ShiftRequestRow({
               </span>
             )}
           </p>
-          {payroll && (
+          {payroll?.isPayCalculated && (
             <p className="mt-1 text-sm font-semibold text-[#00a63e]">
               {hasActualPay && (
                 <span className="mr-2 text-xs text-[#94a3b8] line-through">
@@ -368,6 +368,7 @@ function EmployeeShiftRequestsContent() {
     defaultShiftRequestSettings,
   );
   const [isLoading, setIsLoading] = useState(true);
+  const [payrollEnabled, setPayrollEnabled] = useState(false);
   const [loadedYearValue, setLoadedYearValue] = useState<string | null>(null);
   const [withdrawingRequestId, setWithdrawingRequestId] = useState<string | null>(null);
   const [withdrawConfirmRequest, setWithdrawConfirmRequest] = useState<ShiftRequest | null>(null);
@@ -390,6 +391,7 @@ function EmployeeShiftRequestsContent() {
       setRequests(data.requests);
       setSlots(data.slots);
       setShiftRequestSettings(data.shiftRequestSettings);
+      setPayrollEnabled(data.payrollEnabled);
       setLoadedYearValue(selectedYearValue);
     } catch (error) {
       console.error(error);
@@ -410,6 +412,7 @@ function EmployeeShiftRequestsContent() {
         setRequests(data.requests);
         setSlots(data.slots);
         setShiftRequestSettings(data.shiftRequestSettings);
+        setPayrollEnabled(data.payrollEnabled);
       setLoadedYearValue(selectedYearValue);
       })
       .catch((error) => {
@@ -623,21 +626,21 @@ function EmployeeShiftRequestsContent() {
             value={formatWorkHours(monthlyWorkMinutes)}
             description={`${formatMonthLabel(activeMonthValue)}の勤務済みシフト`}
           />
-          <SummaryPanel
+          {payrollEnabled && <SummaryPanel
             label="選択月のお給料"
-            value={formatCurrency(monthlyPay)}
+            value={formatCurrency(monthlyPay, payrollEnabled)}
             description={`${formatMonthLabel(activeMonthValue)}の勤務済みシフト`}
-          />
+          />}
           <SummaryPanel
             label="年間の勤務時間"
             value={formatWorkHours(yearlyWorkMinutes)}
             description={`${selectedYearValue}年1月1日〜12月31日の勤務済みシフト`}
           />
-          <SummaryPanel
+          {payrollEnabled && <SummaryPanel
             label="年間のお給料"
-            value={formatCurrency(yearlyPay)}
+            value={formatCurrency(yearlyPay, payrollEnabled)}
             description={`${selectedYearValue}年1月1日〜12月31日の勤務済みシフト`}
-          />
+          />}
         </section>
 
         <section className="mt-6 rounded-xl border border-black/10 bg-white shadow-sm">

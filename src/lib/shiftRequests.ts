@@ -455,12 +455,15 @@ export async function createManagerShiftAssignment(
 
   const slotRef = doc(getShiftSlotsCollection(organizationId));
   const requestRef = doc(getShiftRequestsCollection(organizationId));
-  const payrollSnapshot = createPayrollSnapshot(
-    employee.employmentType,
-    payrollSettings,
-  );
-
   await runTransaction(db, async (transaction) => {
+    const currentEmployee = await transaction.get(
+      doc(db, "organizations", organizationId, "employees", employee.employeeId),
+    );
+    if (!currentEmployee.exists()) throw new Error("従業員が見つかりません。");
+    const employeeData = currentEmployee.data();
+    const payrollSnapshot = createPayrollSnapshot(
+      String(employeeData.employmentType ?? employee.employmentType), payrollSettings, employeeData,
+    );
     transaction.set(slotRef, {
       ...input,
       managerCreated: true,
@@ -475,7 +478,7 @@ export async function createManagerShiftAssignment(
       employeeId: employee.employeeId,
       employeeName: employee.name,
       employeeEmail: employee.email,
-      employmentType: employee.employmentType,
+      employmentType: payrollSnapshot.employmentType,
       slotId: slotRef.id,
       ...input,
       employeeGenerated: false,

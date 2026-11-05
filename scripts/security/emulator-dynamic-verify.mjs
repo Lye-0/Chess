@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { readFileSync, rmSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -224,7 +224,6 @@ async function ensureEmulator(project, firestore, auth) {
 
 async function ensureApp(appUrl, env) {
   if (process.env.SECURITY_SKIP_BUILD !== "1") {
-    rmSync(join(root, ".next", "dev"), { recursive: true, force: true });
     console.log("[security:emulator] next buildを実行します。");
     await run(commandName("npm"), ["run", "build"], env);
   }
@@ -260,6 +259,21 @@ async function ensureApp(appUrl, env) {
   }
 
   return handle;
+}
+
+async function verifyManagerLoginForm(appUrl) {
+  const response = await fetch(appUrl + "/login/manager", {
+    signal: AbortSignal.timeout(requestTimeoutMs),
+  });
+  const html = await response.text();
+  assert(response.status === 200, "管理者ログイン画面を取得できません。");
+  const form = html.match(/<form\b[^>]*>/i)?.[0] ?? "";
+  const submitButton = (html.match(/<button\b[^>]*>/gi) ?? [])
+    .find((button) => /type="submit"/i.test(button)) ?? "";
+  assert(/method="post"/i.test(form), "JavaScriptが動かない場合に認証情報がURLへ送信されます。");
+  assert(/\bdisabled(?:[\s=>])/i.test(submitButton), "JavaScript準備前にログインを送信できます。");
+  assert(html.includes("ログイン画面を準備しています"), "準備中の案内が表示されません。");
+  console.log("[security:emulator] manager login without JavaScript: PASS");
 }
 
 async function verifyCompatibility(db, appUrl) {
@@ -381,11 +395,65 @@ async function verifyCompatibility(db, appUrl) {
     assert(!Object.hasOwn(stored, "佐藤花子 (1)"), "表示名がFirestoreキーになっています。");
     assert(!Object.hasOwn(stored, "佐藤花子 (2)"), "表示名がFirestoreキーになっています。");
 
+    const settingsRef = organization.collection("settings").doc("compatibility");
+    async function readShiftData() {
+      const response = await fetch(appUrl + "/api/employee/shift-data", {
+        headers: { cookie }, signal: AbortSignal.timeout(requestTimeoutMs),
+      });
+      assert(response.status === 200, "相互評価設定付きshift-dataの取得に失敗しました。");
+      return json(response);
+    }
+    assert((await readShiftData()).compatibilitySettings.employeeEvaluationEnabled === true,
+      "設定未保存の既存組織で相互評価が有効になりません。");
+
+    await settingsRef.set({ employeeEvaluationEnabled: false });
+    assert((await readShiftData()).compatibilitySettings.employeeEvaluationEnabled === false,
+      "従業員ホームに無効設定が返っていません。");
+    for (const method of ["GET", "POST"]) {
+      const response = await fetch(appUrl + "/api/employee/compatibility", {
+        method,
+        headers: { cookie, "content-type": "application/json" },
+        ...(method === "POST" ? { body: JSON.stringify({
+          scores: { "佐藤花子 (1)": 5 },
+          employeeEvaluationEnabled: true,
+          organizationId: "another-organization",
+        }) } : {}),
+        signal: AbortSignal.timeout(requestTimeoutMs),
+      });
+      const body = await json(response);
+      assert(response.status === 403 && body.code === "COMPATIBILITY_DISABLED",
+        "相互評価オフ時の" + method + "を拒否していません。");
+      assert(!Object.hasOwn(body, "employees") && !Object.hasOwn(body, "scores"),
+        "相互評価オフ時に評価データを返しています。");
+    }
+    assert(JSON.stringify((await organization.collection("compatibilities").doc(ownerId).get()).data()?.scores) === JSON.stringify(stored),
+      "相互評価オフ時に既存スコアが変更されています。");
+
+    await settingsRef.set({ employeeEvaluationEnabled: true });
+    const reenabledResponse = await fetch(appUrl + "/api/employee/compatibility", {
+      headers: { cookie }, signal: AbortSignal.timeout(requestTimeoutMs),
+    });
+    const reenabledBody = await json(reenabledResponse);
+    assert(reenabledResponse.status === 200 &&
+      Object.keys(reenabledBody.scores ?? {}).length === Object.keys(postBody.scores).length &&
+      Object.entries(postBody.scores).every(([name, score]) => reenabledBody.scores[name] === score),
+      "相互評価を再度オンにしたときに既存スコアが復元されません。status=" +
+        reenabledResponse.status + " body=" + JSON.stringify(reenabledBody));
+    const reenabledPost = await fetch(appUrl + "/api/employee/compatibility", {
+      method: "POST", headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ scores: { "佐藤花子 (1)": 2 } }),
+      signal: AbortSignal.timeout(requestTimeoutMs),
+    });
+    assert(reenabledPost.status === 200 && (await json(reenabledPost)).scores["佐藤花子 (1)"] === 2,
+      "相互評価を再度オンにした後の保存に失敗しました。");
+
+    console.log("[security:emulator] compatibility feature toggle: PASS");
     console.log("[security:emulator] compatibility dynamic verification: PASS");
   } finally {
     await Promise.all([
       ...employees.map(({ id }) => organization.collection("employees").doc(id).delete()),
       organization.collection("compatibilities").doc(ownerId).delete(),
+      organization.collection("settings").doc("compatibility").delete(),
     ]);
     await organization.delete();
   }
@@ -492,6 +560,7 @@ async function verifyPayroll(db, appUrl) {
     const initialRequest = initialBody.requests.find((request) => request.slotId === firstSlotId);
     assert(initialRequest, "初回シフト希望が従業員APIに含まれていません。");
     const allowedPayrollKeys = [
+      "isPayCalculated",
       "actualPay",
       "calculatedPay",
       "scheduledPay",
@@ -541,6 +610,52 @@ async function verifyPayroll(db, appUrl) {
     assert(newRequest, "設定変更後の新規シフト希望が従業員APIに含まれていません。");
     assert(newRequest.employeePayroll.totalPay === 8000, "新規シフトに変更後の給与条件が適用されていません。");
 
+    const employeeRef = organization.collection("employees").doc(employeeId);
+    await employeeRef.set({ payrollMode: "hourly", hourlyRate: 1800 }, { merge: true });
+    await organization.collection("settings").doc("shiftRequests").set({ employeeGeneratedRequestsEnabled: true });
+    async function submitGenerated(startTime, endTime) {
+      const response = await fetch(appUrl + "/api/employee/shift-requests", {
+        method: "POST", headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({
+          employeeGeneratedRequests: [{ date, startTime, endTime, positionId }],
+          hourlyRate: 999999, payrollMode: "hourly",
+          payrollSnapshot: { hourlyRate: 999999, payrollEnabled: true },
+        }),
+        signal: AbortSignal.timeout(requestTimeoutMs),
+      });
+      assert(response.status === 200, "個別給与のシフト申請がstatus=" + response.status);
+      const body = await fetchShiftData(cookie);
+      return body.requests.find((request) => request.startTime === startTime);
+    }
+    const customRequest = await submitGenerated("21:00", "23:00");
+    assert(customRequest?.employeePayroll.totalPay === 4050 && customRequest.employeePayroll.isPayCalculated,
+      "個別時給と深夜割増が適用されていません。従業員入力の給与条件も無視する必要があります。");
+    await employeeRef.set({ hourlyRate: 2500 }, { merge: true });
+    assert((await fetchShiftData(cookie)).requests.find((request) => request.id === customRequest.id)?.employeePayroll.totalPay === 4050,
+      "時給変更で登録済みシフトの給与が変化しました。");
+    await firstRequestSnapshot.docs[0].ref.set({ actualPay: 12345 }, { merge: true });
+    await employeeRef.set({ payrollMode: "disabled", hourlyRate: null }, { merge: true });
+    const disabledBody = await fetchShiftData(cookie);
+    assert(disabledBody.payrollEnabled === false && disabledBody.requests.every((request) =>
+      request.employeePayroll.isPayCalculated === false && request.employeePayroll.totalPay === 0 &&
+      request.employeePayroll.actualPay === null && request.actualPay === null &&
+      !Object.hasOwn(request, "payrollSnapshot")),
+      "給与未設定時に過去の給与・実給与が返っています。");
+    assert(disabledBody.requests.find((request) => request.id === customRequest.id)?.employeePayroll.totalMinutes === 120,
+      "給与未設定時に勤務時間が失われました。");
+    const disabledRequest = await submitGenerated("16:00", "17:00");
+    assert(disabledRequest?.employeePayroll.isPayCalculated === false,
+      "給与未設定を従業員の申請内容で回避できました。");
+    await employeeRef.set({ payrollMode: "hourly", hourlyRate: 0 }, { merge: true });
+    const zeroRequest = await submitGenerated("18:00", "19:00");
+    assert(zeroRequest?.employeePayroll.isPayCalculated === true && zeroRequest.employeePayroll.totalPay === 0,
+      "0円の時給が給与未設定として扱われています。");
+    const restoredBody = await fetchShiftData(cookie);
+    assert(restoredBody.payrollEnabled && restoredBody.requests.find((request) => request.id === customRequest.id)?.employeePayroll.totalPay === 4050,
+      "給与設定の再開後に既存の給与記録が復元されません。");
+    assert(restoredBody.requests.find((request) => request.id === disabledRequest.id)?.employeePayroll.isPayCalculated === false,
+      "給与未設定時に登録したシフトへ後から金額が付いています。");
+    console.log("[security:emulator] individual hourly rates and disabled payroll: PASS");
     console.log("[security:emulator] payroll snapshot and employee payroll minimization: PASS");
   } finally {
     const requestSnapshots = await organization.collection("shiftRequests").get();
@@ -1025,6 +1140,7 @@ async function main() {
   const appUrl = "http://" + (appHost.includes(":") ? "[" + appHost + "]" : appHost) + ":" + appPort;
   const environment = {
     ...process.env,
+    CHESS_SECURITY_VERIFICATION: "true",
     FIREBASE_ADMIN_PROJECT_ID: project,
     NEXT_PUBLIC_FIREBASE_PROJECT_ID: project,
     NEXT_PUBLIC_USE_FIRESTORE_EMULATOR: "true",
@@ -1050,6 +1166,7 @@ async function main() {
 
     appHandle = await ensureApp(appUrl, environment);
     console.log("[security:emulator] Next.js ready: " + appUrl);
+    await verifyManagerLoginForm(appUrl);
 
     process.env.FIRESTORE_EMULATOR_HOST = environment.FIRESTORE_EMULATOR_HOST;
     process.env.FIREBASE_AUTH_EMULATOR_HOST = environment.FIREBASE_AUTH_EMULATOR_HOST;

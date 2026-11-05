@@ -10,6 +10,7 @@ const eslintConfig = defineConfig([
     // Default ignores of eslint-config-next:
     ".next/**",
     ".next-emulator/**",
+    ".next-security/**",
     ".local/**",
     "out/**",
     "build/**",

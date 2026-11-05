@@ -9,6 +9,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "test:payroll": "node scripts/payroll-regression.mjs",
     "security:emulator": "node scripts/security/emulator-dynamic-verify.mjs",
     "security:csv": "node scripts/security/csv-export-regression.mjs"
   },

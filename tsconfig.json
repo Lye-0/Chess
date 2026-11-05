@@ -31,7 +31,9 @@
     ".next/dev/types/**/*.ts",
     "**/*.mts",
     ".next-emulator/types/**/*.ts",
-    ".next-emulator/dev/types/**/*.ts"
+    ".next-emulator/dev/types/**/*.ts",
+    ".next-security/types/**/*.ts",
+    ".next-security/dev/types/**/*.ts"
   ],
   "exclude": ["node_modules", ".local"]
 }

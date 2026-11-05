@@ -182,16 +182,11 @@ export async function POST(request: Request) {
       .doc(employeeAuth.employeeId);
     const [
       employeeSnapshot,
-      payrollSettingsSnapshot,
       shiftRequestSettingsSnapshot,
     ] = await Promise.all([
       employeeRef.get(),
-      organizationRef.collection("settings").doc("payroll").get(),
       organizationRef.collection("settings").doc("shiftRequests").get(),
     ]);
-    const payrollSettings = normalizePayrollSettings(
-      payrollSettingsSnapshot.data(),
-    );
     const shiftRequestSettings = normalizeShiftRequestSettings(
       shiftRequestSettingsSnapshot.data(),
     );
@@ -336,12 +331,6 @@ export async function POST(request: Request) {
       );
     }
 
-    const employee = employeeSnapshot.data() ?? {};
-    const employmentType = String(employee.employmentType ?? "");
-    const payrollSnapshot = createPayrollSnapshot(
-      employmentType,
-      payrollSettings,
-    );
     const submittedDate = getTodayString();
     const submittedAt = Timestamp.now();
 
@@ -381,6 +370,18 @@ export async function POST(request: Request) {
     ];
 
     const result = await adminDb.runTransaction(async (transaction) => {
+      const [currentEmployeeSnapshot, payrollSettingsSnapshot] = await Promise.all([
+        transaction.get(employeeRef),
+        transaction.get(organizationRef.collection("settings").doc("payroll")),
+      ]);
+      const employee = currentEmployeeSnapshot.data() ?? {};
+      if (!currentEmployeeSnapshot.exists || String(employee.authVersion ?? "") !== employeeAuth.authVersion) {
+        throw new EmployeeAuthError("従業員ログインの有効性を確認できませんでした。");
+      }
+      const employmentType = String(employee.employmentType ?? "");
+      const payrollSnapshot = createPayrollSnapshot(
+        employmentType, normalizePayrollSettings(payrollSettingsSnapshot.data()), employee,
+      );
       const keyStates = new Map();
       const slotStates = new Map();
 

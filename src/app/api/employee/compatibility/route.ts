@@ -2,11 +2,20 @@ import { NextResponse } from "next/server";
 import type { QueryDocumentSnapshot } from "firebase-admin/firestore";
 import { getAdminDb } from "@/lib/firebaseAdmin";
 import { EmployeeAuthError, verifyEmployeeRequest } from "@/lib/employeeAuthServer";
+import { normalizeCompatibilitySettings } from "@/lib/compatibilitySettings";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 type CompatibilityScores = Record<string, number>;
+class CompatibilityDisabledError extends Error {}
+
+function disabledResponse() {
+  return NextResponse.json(
+    { error: "管理者により相互評価がオフに設定されています。", code: "COMPATIBILITY_DISABLED" },
+    { status: 403 },
+  );
+}
 type CompatibilityDirectoryEntry = {
   employeeId: string;
   name: string;
@@ -110,6 +119,10 @@ export async function GET(request: Request) {
     const organizationRef = adminDb
       .collection("organizations")
       .doc(employeeAuth.organizationId);
+    const settingsSnapshot = await organizationRef.collection("settings").doc("compatibility").get();
+    if (!normalizeCompatibilitySettings(settingsSnapshot.data()).employeeEvaluationEnabled) {
+      return disabledResponse();
+    }
     const [employeeSnapshot, employeesSnapshot, scoresSnapshot] = await Promise.all([
       organizationRef.collection("employees").doc(employeeAuth.employeeId).get(),
       organizationRef.collection("employees").get(),
@@ -157,61 +170,69 @@ export async function POST(request: Request) {
     const organizationRef = adminDb
       .collection("organizations")
       .doc(employeeAuth.organizationId);
-    const [employeeSnapshot, employeesSnapshot] = await Promise.all([
-      organizationRef.collection("employees").doc(employeeAuth.employeeId).get(),
-      organizationRef.collection("employees").get(),
-    ]);
-
-    if (!employeeSnapshot.exists) {
-      return NextResponse.json(
-        { error: "従業員情報を確認できませんでした。" },
-        { status: 403 },
+    const savedScores = await adminDb.runTransaction(async (transaction) => {
+      const settingsSnapshot = await transaction.get(
+        organizationRef.collection("settings").doc("compatibility"),
       );
-    }
+      if (!normalizeCompatibilitySettings(settingsSnapshot.data()).employeeEvaluationEnabled) {
+        throw new CompatibilityDisabledError();
+      }
+      const [employeeSnapshot, employeesSnapshot] = await Promise.all([
+        transaction.get(organizationRef.collection("employees").doc(employeeAuth.employeeId)),
+        transaction.get(organizationRef.collection("employees")),
+      ]);
 
-    const directory = buildCompatibilityDirectory(employeesSnapshot.docs);
-    const employeeByDisplayName = new Map(
-      directory.map((entry) => [entry.displayName, entry]),
-    );
-    const rawScores =
-      body.scores && typeof body.scores === "object" && !Array.isArray(body.scores)
-        ? (body.scores as Record<string, unknown>)
-        : {};
-    const normalizedScores = Object.entries(rawScores).reduce<CompatibilityScores>(
-      (scores, [targetEmployeeName, score]) => {
-        const targetEmployee = employeeByDisplayName.get(targetEmployeeName.trim());
+      if (!employeeSnapshot.exists) {
+        throw new EmployeeAuthError("従業員情報を確認できませんでした。");
+      }
 
-        if (
-          !targetEmployee ||
-          targetEmployee.employeeId === employeeAuth.employeeId
-        ) {
+      const directory = buildCompatibilityDirectory(employeesSnapshot.docs);
+      const employeeByDisplayName = new Map(
+        directory.map((entry) => [entry.displayName, entry]),
+      );
+      const rawScores =
+        body.scores && typeof body.scores === "object" && !Array.isArray(body.scores)
+          ? (body.scores as Record<string, unknown>)
+          : {};
+      const normalizedScores = Object.entries(rawScores).reduce<CompatibilityScores>(
+        (scores, [targetEmployeeName, score]) => {
+          const targetEmployee = employeeByDisplayName.get(targetEmployeeName.trim());
+
+          if (
+            !targetEmployee ||
+            targetEmployee.employeeId === employeeAuth.employeeId
+          ) {
+            return scores;
+          }
+
+          scores[targetEmployee.employeeId] = normalizeScore(score);
           return scores;
-        }
+        },
+        {},
+      );
 
-        scores[targetEmployee.employeeId] = normalizeScore(score);
-        return scores;
-      },
-      {},
-    );
+      // Keep the feature check and write atomic with a manager's settings change.
+      transaction.set(
+        organizationRef.collection("compatibilities").doc(employeeAuth.employeeId),
+        {
+          employeeId: employeeAuth.employeeId,
+          organizationId: employeeAuth.organizationId,
+          scores: normalizedScores,
+          updatedAt: new Date(),
+        },
+        { merge: true },
+      );
 
-    await organizationRef.collection("compatibilities").doc(employeeAuth.employeeId).set(
-      {
-        employeeId: employeeAuth.employeeId,
-        organizationId: employeeAuth.organizationId,
-        scores: normalizedScores,
-        updatedAt: new Date(),
-      },
-      { merge: true },
-    );
-
-    return NextResponse.json({
-      scores: toDisplayCompatibilityScores(
+      return toDisplayCompatibilityScores(
         normalizedScores,
         directory,
         employeeAuth.employeeId,
-      ),
+      );
     });
+
+    return NextResponse.json({ scores: savedScores });
   } catch (error) {
+    if (error instanceof CompatibilityDisabledError) return disabledResponse();
     if (error instanceof EmployeeAuthError) {
       return NextResponse.json({ error: error.message }, { status: 401 });
     }

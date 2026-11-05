@@ -73,7 +73,7 @@ export const ShiftRequestGroup = memo(function ShiftRequestGroup({
                     {request.employeeEmail} / {request.employmentType}
                   </p>
                   <p className="mt-1 text-xs font-semibold text-[#00a63e]">
-                    {formatCurrency(payroll.totalPay)}
+                    {formatCurrency(payroll.totalPay, payroll.isPayCalculated)}
                   </p>
                 </div>
                 <div className="flex items-center gap-2 self-end sm:self-auto">

@@ -279,6 +279,7 @@ export async function deleteManagerOrganization(
     doc(db, "organizations", trimmedOrganizationId, "settings", "payroll"),
     doc(db, "organizations", trimmedOrganizationId, "settings", "recommendation"),
     doc(db, "organizations", trimmedOrganizationId, "settings", "shiftRequests"),
+    doc(db, "organizations", trimmedOrganizationId, "settings", "compatibility"),
     doc(db, "organizations", trimmedOrganizationId),
   );
 

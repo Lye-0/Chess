@@ -10,7 +10,7 @@ import { getShiftRequestPositionLabel, type ShiftRequest } from "./shiftRequests
 export type ShiftExportFormat = "ics" | "png" | "pdf" | "csv" | "excel" | "print" | "calendarSubscription";
 export type ShiftExportScope = "month" | "monthDaily" | "day";
 
-type ShiftExportPayroll = Pick<ShiftPayroll, "totalMinutes" | "totalPay">;
+type ShiftExportPayroll = Pick<ShiftPayroll, "totalMinutes" | "totalPay"> & Partial<Pick<ShiftPayroll, "isPayCalculated">>;
 
 export type MonthlyShiftExportRow = {
   employee: EmployeeProfile | null;
@@ -776,7 +776,7 @@ function drawManagerRoster(data: MonthlyShiftExportData) {
     context.fillStyle = "#111827";
     context.font = "bold 13px Arial, sans-serif";
     context.fillText(formatHours(totalMinutes), totalX + 16, y + rowHeight / 2);
-    context.fillText(formatCurrency(totalPay), totalX + totalWidth + 12, y + rowHeight / 2);
+    context.fillText(formatCurrency(totalPay, employee?.payrollMode !== "disabled" && (employeeRows.length === 0 || employeeRows.some((row) => row.payroll.isPayCalculated !== false))), totalX + totalWidth + 12, y + rowHeight / 2);
 
     nextRowY += rowHeight;
   });
@@ -901,7 +901,7 @@ function drawDailyRoster(data: DailyShiftExportData) {
   context.fillStyle = "#111827";
   context.font = "bold 14px Arial, sans-serif";
   context.fillText(`総勤務時間 ${formatHours(totalMinutes)}`, width - 288, 44);
-  context.fillText(`給与目安 ${formatCurrency(totalPay)}`, width - 288, 74);
+  context.fillText(`給与目安 ${formatCurrency(totalPay, data.rows.some((row) => row.payroll.isPayCalculated !== false))}`, width - 288, 74);
 
   context.fillStyle = "#f3f4f6";
   context.fillRect(0, tableTop, width, timeHeaderHeight);
@@ -974,7 +974,7 @@ function drawDailyRoster(data: DailyShiftExportData) {
     context.fillStyle = "#111827";
     context.font = "bold 13px Arial, sans-serif";
     context.fillText(formatHours(employeeMinutes), totalX + 16, y + rowHeight / 2);
-    context.fillText(formatCurrency(employeePay), totalX + totalWidth + 12, y + rowHeight / 2);
+    context.fillText(formatCurrency(employeePay, employee?.payrollMode !== "disabled" && employeeRows.some((row) => row.payroll.isPayCalculated !== false)), totalX + totalWidth + 12, y + rowHeight / 2);
 
     nextRowY += rowHeight;
   });
@@ -1274,7 +1274,7 @@ export function downloadCsv(data: MonthlyShiftExportData) {
       row.request.employeeName,
       row.request.employmentType,
       formatHours(row.payroll.totalMinutes),
-      row.payroll.totalPay,
+      row.payroll.isPayCalculated === false ? "" : row.payroll.totalPay,
     ];
   });
   const content = [headers, ...rows]
@@ -1297,7 +1297,7 @@ export function downloadDailyCsv(data: DailyShiftExportData) {
     row.request.employeeName,
     row.request.employmentType,
     formatHours(row.payroll.totalMinutes),
-    row.payroll.totalPay,
+    row.payroll.isPayCalculated === false ? "" : row.payroll.totalPay,
   ]);
   const content = [headers, ...rows]
     .map((row) => row.map(escapeCsvValue).join(","))

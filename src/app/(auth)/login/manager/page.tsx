@@ -35,6 +35,10 @@ const verificationEmailSentMessage =
 const originBlockedMessage =
   "このURLからの認証は許可されていません。許可されたURLで開き直してください。";
 
+const subscribeToHydration = () => () => {};
+const getClientSnapshot = () => true;
+const getServerSnapshot = () => false;
+
 function getManagerAuthErrorMessage(
   error: unknown,
   phase: "sign-in" | "verification" | "password-reset",
@@ -82,9 +86,24 @@ function getManagerAuthErrorMessage(
     : "ログインを完了できませんでした。時間をおいてもう一度お試しください。";
 }
 
+function VerificationEmailSentNotice() {
+  const searchParams = useSearchParams();
+  if (searchParams.get("verificationEmailSent") !== "1") return null;
+
+  return (
+    <p role="status" className="rounded-xl bg-blue-50 px-4 py-3 text-sm text-blue-700">
+      {verificationEmailSentMessage}
+    </p>
+  );
+}
+
 function ManagerLoginContent() {
   const router = useRouter();
-  const searchParams = useSearchParams();
+  const isHydrated = useSyncExternalStore(
+    subscribeToHydration,
+    getClientSnapshot,
+    getServerSnapshot,
+  );
   const rememberedLoginSnapshot = useSyncExternalStore(
     subscribeRememberedLogin,
     getRememberedManagerLoginSnapshot,
@@ -101,7 +120,7 @@ function ManagerLoginContent() {
   const [error, setError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isResettingPassword, setIsResettingPassword] = useState(false);
-  const isBusy = isSubmitting || isResettingPassword;
+  const isBusy = !isHydrated || isSubmitting || isResettingPassword;
   const email = emailOverride ?? rememberedLogin?.email ?? "";
   const shouldRememberLogin =
     shouldRememberLoginOverride ?? rememberedLogin !== null;
@@ -111,11 +130,6 @@ function ManagerLoginContent() {
       clearRememberedManagerLogin();
     }
   }, [rememberedLogin, rememberedLoginSnapshot]);
-
-  const verificationEmailSent =
-    searchParams.get("verificationEmailSent") === "1";
-  const displayMessage =
-    message || (verificationEmailSent ? verificationEmailSentMessage : "");
 
   const handlePasswordReset = async (event: MouseEvent<HTMLButtonElement>) => {
     if (isBusy) return;
@@ -226,7 +240,7 @@ function ManagerLoginContent() {
           </p>
         </div>
 
-        <form className="flex flex-col gap-5" onSubmit={handleSubmit}>
+        <form method="post" className="flex flex-col gap-5" onSubmit={handleSubmit}>
           <label className="flex flex-col gap-2 text-sm font-semibold">
             メールアドレス
             <span className="flex h-12 items-center gap-3 rounded-xl border border-slate-200 bg-white px-4 focus-within:border-blue-400 focus-within:ring-4 focus-within:ring-blue-100">
@@ -283,14 +297,28 @@ function ManagerLoginContent() {
             ログイン情報を保存する（メールアドレスのみ・{managerLoginRememberDays}日間）
           </label>
 
-          {displayMessage && (
+          {message ? (
             <p
               role="status"
               className="rounded-xl bg-blue-50 px-4 py-3 text-sm text-blue-700"
             >
-              {displayMessage}
+              {message}
+            </p>
+          ) : (
+            <Suspense fallback={null}>
+              <VerificationEmailSentNotice />
+            </Suspense>
+          )}
+          {!isHydrated && (
+            <p role="status" className="text-sm text-slate-500">
+              ログイン画面を準備しています。進まない場合は画面を再読み込みしてください。
             </p>
           )}
+          <noscript>
+            <p className="text-sm text-red-700">
+              ログインにはJavaScriptが必要です。ブラウザーの設定を確認してください。
+            </p>
+          </noscript>
           {error && (
             <p
               role="alert"
@@ -320,7 +348,7 @@ function ManagerLoginContent() {
               disabled={isBusy}
               className="h-11 min-w-28 rounded-xl bg-slate-950 px-5 text-sm font-bold text-white shadow-sm transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-300"
             >
-              {isSubmitting ? "確認中" : "次へ"}
+              {!isHydrated ? "準備中" : isSubmitting ? "確認中" : "次へ"}
             </button>
           </div>
         </form>

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Suspense, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
+  EmployeeApiError,
   fetchEmployeeCompatibilityData,
   saveEmployeeCompatibilityScores,
   type EmployeeCompatibilityTarget,
@@ -59,6 +60,7 @@ function EmployeeCompatibilityContent() {
   const [isEmployeesLoading, setIsEmployeesLoading] = useState(true);
   const [isScoresLoading, setIsScoresLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
+  const [canEvaluate, setCanEvaluate] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const sessionSnapshot = useSyncExternalStore(
@@ -85,16 +87,22 @@ function EmployeeCompatibilityContent() {
     let isActive = true;
 
     async function loadData() {
+      setCanEvaluate(false);
+      setIsEmployeesLoading(true);
+      setIsScoresLoading(true);
       try {
         const data = await fetchEmployeeCompatibilityData();
         if (!isActive) return;
 
         setEmployees(data.employees);
         setScores(data.scores);
+        setCanEvaluate(true);
         setErrorMessage(null);
       } catch (error) {
         console.error(error);
         if (isActive) {
+          setEmployees([]);
+          setScores({});
           setErrorMessage(
             error instanceof Error
               ? error.message
@@ -127,7 +135,7 @@ function EmployeeCompatibilityContent() {
   }
 
   async function saveScores() {
-    if (!employee) return;
+    if (!employee || !canEvaluate || isSaving) return;
 
     const nextScores = targetEmployees.reduce<Record<string, number>>(
       (currentScores, targetEmployee) => {
@@ -145,7 +153,12 @@ function EmployeeCompatibilityContent() {
       setSuccessMessage("働きやすさ設定を保存しました。");
     } catch (error) {
       console.error(error);
-      setErrorMessage("働きやすさ設定の保存に失敗しました。");
+      if (error instanceof EmployeeApiError && error.code === "COMPATIBILITY_DISABLED") {
+        setCanEvaluate(false);
+        setEmployees([]);
+        setScores({});
+      }
+      setErrorMessage(error instanceof Error ? error.message : "働きやすさ設定の保存に失敗しました。");
     } finally {
       setIsSaving(false);
     }
@@ -185,7 +198,7 @@ function EmployeeCompatibilityContent() {
             <div>
               <h1 className="text-xl font-semibold">一緒に働きやすさ設定</h1>
               <p className="mt-1 text-sm text-[#717182]">
-                他の従業員ごとに -5 から +5 で入力します
+                {canEvaluate ? "他の従業員ごとに -5 から +5 で入力します" : "従業員同士の相互評価を設定します"}
               </p>
             </div>
           </div>
@@ -206,7 +219,7 @@ function EmployeeCompatibilityContent() {
               <div className="flex min-h-40 items-center justify-center text-center text-[#717182]">
                 <p>設定情報を読み込んでいます</p>
               </div>
-            ) : targetEmployees.length === 0 ? (
+            ) : !canEvaluate ? null : targetEmployees.length === 0 ? (
               <div className="flex min-h-40 items-center justify-center text-center text-[#717182]">
                 <p>設定できる従業員がまだいません</p>
               </div>
@@ -235,6 +248,7 @@ function EmployeeCompatibilityContent() {
                         max="5"
                         step="1"
                         value={score}
+                        disabled={isSaving}
                         onChange={(event) =>
                           updateScore(
                             targetEmployee.name,
@@ -256,7 +270,7 @@ function EmployeeCompatibilityContent() {
             )}
           </div>
 
-          {targetEmployees.length > 0 && (
+          {canEvaluate && targetEmployees.length > 0 && (
             <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <p className="text-sm text-[#717182]">
                 未入力の相手は 0 点として保存されます。

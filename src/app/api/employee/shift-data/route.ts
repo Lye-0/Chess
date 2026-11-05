@@ -9,6 +9,8 @@ import {
   toEmployeePayrollSummary,
 } from "@/lib/payroll";
 import { normalizeShiftRequestSettings } from "@/lib/shiftRequestSettings";
+import { normalizeCompatibilitySettings } from "@/lib/compatibilitySettings";
+import { normalizeEmployeePayroll } from "@/lib/employeePayroll";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -120,6 +122,7 @@ export async function GET(request: Request) {
       positionsSnapshot,
       payrollSnapshot,
       shiftRequestSettingsSnapshot,
+      compatibilitySettingsSnapshot,
     ] = await Promise.all([
       organizationRef.collection("employees").doc(employeeAuth.employeeId).get(),
       requestsQuery.get(),
@@ -127,6 +130,7 @@ export async function GET(request: Request) {
       organizationRef.collection("positions").get(),
       organizationRef.collection("settings").doc("payroll").get(),
       organizationRef.collection("settings").doc("shiftRequests").get(),
+      organizationRef.collection("settings").doc("compatibility").get(),
     ]);
 
     if (!employeeSnapshot.exists) {
@@ -136,7 +140,11 @@ export async function GET(request: Request) {
       );
     }
 
-    const payrollSettings = normalizePayrollSettings(payrollSnapshot.data());
+    const employeePayroll = normalizeEmployeePayroll(employeeSnapshot.data());
+    const payrollSettings = {
+      ...normalizePayrollSettings(payrollSnapshot.data()),
+      employeePayroll: { [employeeAuth.employeeId]: employeePayroll },
+    };
     const requests = requestsSnapshot.docs
       .map(toShiftRequest)
       .filter((shiftRequest) => shiftRequest.employeeId === employeeAuth.employeeId)
@@ -152,6 +160,7 @@ export async function GET(request: Request) {
         const employeeRequest = { ...shiftRequest };
 
         delete employeeRequest.payrollSnapshot;
+        if (!payroll.isPayCalculated) employeeRequest.actualPay = null;
 
         return {
           ...employeeRequest,
@@ -160,6 +169,7 @@ export async function GET(request: Request) {
       });
 
     return NextResponse.json({
+      payrollEnabled: employeePayroll.payrollMode !== "disabled",
       requests,
       slots: slotsSnapshot.docs.map(toShiftSlot),
       positions: positionsSnapshot.docs
@@ -169,6 +179,9 @@ export async function GET(request: Request) {
         .sort((a, b) => a.name.localeCompare(b.name)),
       shiftRequestSettings: normalizeShiftRequestSettings(
         shiftRequestSettingsSnapshot.data(),
+      ),
+      compatibilitySettings: normalizeCompatibilitySettings(
+        compatibilitySettingsSnapshot.data(),
       ),
     });
   } catch (error) {

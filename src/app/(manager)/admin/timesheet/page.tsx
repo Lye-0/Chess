@@ -210,7 +210,13 @@ function AdminTimesheetContent() {
   const averageWorkMinutes =
     activeEmployeeCount > 0 ? Math.round(totalWorkMinutes / activeEmployeeCount) : 0;
   const averagePay =
-    activeEmployeeCount > 0 ? Math.round(totalMonthlyPay / activeEmployeeCount) : 0;
+    (() => {
+      const paidEmployees = new Set(approvedRequests.filter((request) =>
+        calculateShiftPayroll(request, payrollSettings).isPayCalculated,
+      ).map((request) => request.employeeId));
+      return paidEmployees.size > 0 ? Math.round(totalMonthlyPay / paidEmployees.size) : 0;
+    })();
+  const hasCalculatedPay = approvedRequests.some((request) => calculateShiftPayroll(request, payrollSettings).isPayCalculated);
 
   if (isCheckingOrganization || !organization) {
     return (
@@ -260,7 +266,7 @@ function AdminTimesheetContent() {
           <Card className="p-6">
             <p className="text-sm text-[#717182]">平均給与</p>
             <p className="mt-4 text-3xl font-semibold">
-              {isLoading ? "..." : formatCurrency(averagePay)}
+              {isLoading ? "..." : formatCurrency(averagePay, hasCalculatedPay)}
             </p>
             <p className="mt-4 text-sm text-[#475569]">出勤人数1人あたり</p>
           </Card>
@@ -274,7 +280,7 @@ function AdminTimesheetContent() {
           <Card className="p-6">
             <p className="text-sm text-[#717182]">合計給与</p>
             <p className="mt-4 text-3xl font-semibold">
-              {isLoading ? "..." : formatCurrency(totalMonthlyPay)}
+              {isLoading ? "..." : formatCurrency(totalMonthlyPay, hasCalculatedPay)}
             </p>
             <p className="mt-4 text-sm text-[#475569]">承認済みシフトの合計</p>
           </Card>
@@ -328,7 +334,7 @@ function AdminTimesheetContent() {
                         {formatHoursOnly(minutes)}
                       </p>
                       <p className="mt-1 text-sm font-semibold text-[#00a63e]">
-                        給与 {formatCurrency(pay)}
+                        給与 {formatCurrency(pay, employee.payrollMode !== "disabled")}
                       </p>
                       <p className="mt-1 text-sm text-[#717182]">
                         承認済みシフト {shiftCount}件

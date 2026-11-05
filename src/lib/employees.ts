@@ -18,6 +18,7 @@ import {
 } from "firebase/firestore";
 import { db } from "./firebase";
 import { deleteManagerCalendarSubscriptions } from "./managerCalendarSubscriptions";
+import { normalizeEmployeePayroll, validateEmployeePayrollInput, type EmployeePayrollMode } from "./employeePayroll";
 
 export const managedOrganizations = [
   { id: "nagoya-engineering", name: "名古屋エンジニアリング", department: "開発部" },
@@ -104,6 +105,8 @@ export type EmployeeProfile = {
   organization: string;
   department: string;
   workScore: number;
+  payrollMode?: EmployeePayrollMode;
+  hourlyRate?: number | null;
 };
 
 export type EmployeeRegistrationInput = {
@@ -112,6 +115,8 @@ export type EmployeeRegistrationInput = {
   email: string;
   employmentType: string;
   workScore?: number | string;
+  payrollMode?: EmployeePayrollMode;
+  hourlyRate?: number | string | null;
 };
 
 function toEmployeeProfile(
@@ -137,6 +142,7 @@ function toEmployeeProfile(
     organization: String(data.organization ?? currentOrganization.name),
     department: String(data.department ?? currentOrganization.department),
     workScore: normalizeWorkScore(data.workScore),
+    ...normalizeEmployeePayroll(data),
   };
 }
 
@@ -193,6 +199,7 @@ export async function createEmployee(
   const email = normalizeEmail(input.email);
   const employmentType = input.employmentType.trim();
   const workScore = normalizeWorkScore(input.workScore);
+  const employeePayroll = validateEmployeePayrollInput(input);
   const currentOrganization = await loadOrganizationProfile(organizationId);
 
   if (!firstName || !lastName || !email || !employmentType) {
@@ -217,6 +224,7 @@ export async function createEmployee(
     organization: currentOrganization.name,
     department: currentOrganization.department,
     workScore,
+    ...employeePayroll,
   };
 
   await setDoc(doc(getEmployeesCollection(organizationId), employeeId), {
@@ -259,6 +267,9 @@ export async function updateEmployee(
   }
 
   const existingData = employeeSnapshot.data() ?? {};
+  const employeePayroll = input.payrollMode === undefined
+    ? normalizeEmployeePayroll(existingData)
+    : validateEmployeePayrollInput(input);
   const identityChanged =
     normalizeEmail(String(existingData.email ?? "")) !== email ||
     String(existingData.firstName ?? "") !== firstName ||
@@ -281,8 +292,11 @@ export async function updateEmployee(
     organization: currentOrganization.name,
     department: currentOrganization.department,
     workScore,
+    ...employeePayroll,
   };
-  const requestSnapshot = await getDocs(getShiftRequestsCollection(organizationId));
+  const requestSnapshot = identityChanged
+    ? await getDocs(getShiftRequestsCollection(organizationId))
+    : null;
   const batch = writeBatch(db);
 
   batch.set(
@@ -301,7 +315,7 @@ export async function updateEmployee(
     { merge: true },
   );
 
-  requestSnapshot.docs.forEach((requestDocument) => {
+  requestSnapshot?.docs.forEach((requestDocument) => {
     if (requestDocument.data().employeeId !== trimmedEmployeeId) return;
 
     batch.update(doc(getShiftRequestsCollection(organizationId), requestDocument.id), {
@@ -346,6 +360,7 @@ export async function reassignEmployee(
   }
 
   const expectedAuthVersion = String(employeeSnapshot.data()?.authVersion ?? "");
+  const employeePayroll = validateEmployeePayrollInput(input);
   const employee: EmployeeProfile = {
     id: trimmedEmployeeId,
     organizationId,
@@ -358,6 +373,7 @@ export async function reassignEmployee(
     organization: currentOrganization.name,
     department: currentOrganization.department,
     workScore,
+    ...employeePayroll,
   };
 
   await runTransaction(db, async (transaction) => {

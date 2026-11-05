@@ -323,7 +323,7 @@ function AdminEmployeeListContent() {
     setActualForm({
       actualStartTime: request.actualStartTime || request.startTime,
       actualEndTime: request.actualEndTime || request.endTime,
-      actualPay: String(request.actualPay ?? payroll.calculatedPay),
+      actualPay: payroll.isPayCalculated ? String(request.actualPay ?? payroll.calculatedPay) : "",
       actualMemo: request.actualMemo,
     });
     setIsActualPayTouched(false);
@@ -348,7 +348,7 @@ function AdminEmployeeListContent() {
 
       return {
         ...nextForm,
-        actualPay: String(payroll.calculatedPay),
+        actualPay: payroll.isPayCalculated ? String(payroll.calculatedPay) : "",
       };
     });
   }
@@ -356,7 +356,7 @@ function AdminEmployeeListContent() {
   async function saveActuals() {
     if (!editingActualRequest) return;
 
-    const actualPay = actualForm.actualPay.trim()
+    const actualPay = editingActualPayroll?.isPayCalculated && actualForm.actualPay.trim()
       ? Number(actualForm.actualPay)
       : null;
 
@@ -575,7 +575,7 @@ function AdminEmployeeListContent() {
                 </div>
                 <div className="rounded-lg bg-[#fff7ed] p-5 text-center">
                   <p className="text-2xl font-semibold text-[#c2410c]">
-                    {formatCurrency(totalPay)}
+                    {formatCurrency(totalPay, selectedEmployee.payrollMode !== "disabled")}
                   </p>
                   <p className="mt-1 text-sm text-[#c2410c]">承認済み給与合計</p>
                 </div>
@@ -689,12 +689,12 @@ function AdminEmployeeListContent() {
                                   </p>
                                 )}
                                 <p className="text-sm font-semibold text-[#00a63e]">
-                                  {formatCurrency(payroll.totalPay)}
+                                  {formatCurrency(payroll.totalPay, payroll.isPayCalculated)}
                                 </p>
                               </div>
                             ) : (
                               <p className="text-xs font-semibold text-[#717182]">
-                                承認後に給与計算
+                                {selectedEmployee.payrollMode === "disabled" ? "給与未設定" : "承認後に給与計算"}
                               </p>
                             )}
                             <span
@@ -783,7 +783,7 @@ function AdminEmployeeListContent() {
               </label>
             </div>
 
-            <label className="mt-4 block text-sm font-semibold">
+            {editingActualPayroll.isPayCalculated && <label className="mt-4 block text-sm font-semibold">
               実給与
               <input
                 type="number"
@@ -799,7 +799,7 @@ function AdminEmployeeListContent() {
                 }}
                 className="mt-2 h-10 w-full rounded-md border border-black/10 bg-white px-3 text-sm shadow-sm outline-none"
               />
-            </label>
+            </label>}
 
             <label className="mt-4 block text-sm font-semibold">
               メモ
@@ -850,7 +850,7 @@ function AdminEmployeeListContent() {
                     "font-semibold text-[#00a63e]",
                     isEditingActualPayChanged ? "ml-3" : "",
                   ].join(" ")}>
-                    {formatCurrency(editingActualPayroll.totalPay)}
+                    {formatCurrency(editingActualPayroll.totalPay, editingActualPayroll.isPayCalculated)}
                   </span>
                 </p>
               </div>

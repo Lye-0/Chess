@@ -13,7 +13,8 @@ import {
   minWorkScore,
   type EmployeeProfile,
 } from "@/lib/people";
-import { employmentTypes } from "@/lib/payroll";
+import { defaultPayrollSettings, employmentTypes, formatCurrency, subscribePayrollSettings, type PayrollSettings } from "@/lib/payroll";
+import type { EmployeePayrollMode } from "@/lib/employeePayroll";
 import {
   createPosition,
   subscribePositions,
@@ -35,6 +36,8 @@ type EmployeeForm = {
   email: string;
   employmentType: string;
   workScore: string;
+  payrollMode: EmployeePayrollMode;
+  hourlyRate: string;
 };
 
 const emptyForm: EmployeeForm = {
@@ -43,6 +46,8 @@ const emptyForm: EmployeeForm = {
   email: "",
   employmentType: employmentTypes[0],
   workScore: String(defaultWorkScore),
+  payrollMode: "disabled",
+  hourlyRate: "",
 };
 
 type PositionForm = {
@@ -159,6 +164,44 @@ function WorkScoreField({
   );
 }
 
+function EmployeePayrollField({ id, form, onChange }: {
+  id: string;
+  form: EmployeeForm;
+  onChange: (form: EmployeeForm) => void;
+}) {
+  return (
+    <fieldset className="mt-5 space-y-3 rounded-lg border border-black/10 p-4">
+      <legend className="px-1 text-sm font-semibold">給与設定</legend>
+      <label className="flex items-center gap-2 text-sm">
+        <input type="radio" name={`${id}-payroll-mode`} checked={form.payrollMode === "disabled"}
+          onChange={() => onChange({ ...form, payrollMode: "disabled" })} />
+        設定しない（給与を計算・表示しない）
+      </label>
+      <label className="flex items-center gap-2 text-sm">
+        <input type="radio" name={`${id}-payroll-mode`} checked={form.payrollMode === "hourly"}
+          onChange={() => onChange({ ...form, payrollMode: "hourly" })} />
+        金額を設定する
+      </label>
+      {form.payrollMode === "hourly" && (
+        <label className="block text-sm font-semibold" htmlFor={`${id}-hourly-rate`}>
+          時給（円）
+          <input id={`${id}-hourly-rate`} type="number" min="0" step="1" required
+            value={form.hourlyRate} onChange={(event) => onChange({ ...form, hourlyRate: event.target.value })}
+            placeholder="例：1200" className="mt-2 h-10 w-full rounded-md border border-black/10 bg-white px-3 text-sm shadow-sm outline-none" />
+        </label>
+      )}
+      <p className="text-xs leading-relaxed text-[#717182]">
+        時給の変更は新しく登録するシフトに適用されます。「設定しない」にすると過去のシフトも給与額を表示しません。
+      </p>
+    </fieldset>
+  );
+}
+
+function isValidPayrollForm(form: EmployeeForm) {
+  return form.payrollMode === "disabled" || (form.hourlyRate.trim() !== "" &&
+    Number.isSafeInteger(Number(form.hourlyRate)) && Number(form.hourlyRate) >= 0);
+}
+
 function AdminEmployeeRegistrationContent() {
   const {
     organizationId,
@@ -167,6 +210,8 @@ function AdminEmployeeRegistrationContent() {
     isCheckingOrganization,
   } = useManagerOrganizationAccess();
   const [form, setForm] = useState<EmployeeForm>(emptyForm);
+  const [payrollSettings, setPayrollSettings] = useState<PayrollSettings>(defaultPayrollSettings);
+  const [isPayrollLoading, setIsPayrollLoading] = useState(true);
   const [editForm, setEditForm] = useState<EmployeeForm>(emptyForm);
   const [editingEmployee, setEditingEmployee] = useState<EmployeeProfile | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<EmployeeProfile | null>(null);
@@ -190,14 +235,27 @@ function AdminEmployeeRegistrationContent() {
     Boolean(form.lastName.trim()) &&
     Boolean(form.firstName.trim()) &&
     Boolean(form.email.trim()) &&
+    isValidPayrollForm(form) &&
     !isSaving;
   const canUpdate =
     Boolean(editForm.lastName.trim()) &&
     Boolean(editForm.firstName.trim()) &&
     Boolean(editForm.email.trim()) &&
+    isValidPayrollForm(editForm) &&
     !isUpdating &&
     !isReassigning;
   const canCreatePosition = Boolean(positionForm.name.trim()) && !isSavingPosition;
+
+  useEffect(() => {
+    if (!currentOrganization) return;
+    return subscribePayrollSettings((settings) => {
+      setPayrollSettings(settings);
+      setIsPayrollLoading(false);
+    }, (error) => {
+      console.error(error);
+      setErrorMessage("給与設定の読み込みに失敗しました。画面を再読み込みしてください。");
+    }, organizationId);
+  }, [currentOrganization, organizationId]);
 
   useEffect(() => {
     if (!currentOrganization) return;
@@ -328,6 +386,8 @@ function AdminEmployeeRegistrationContent() {
       email: employee.email,
       employmentType: editableEmploymentType,
       workScore: String(employee.workScore),
+      payrollMode: employee.payrollMode ?? "hourly",
+      hourlyRate: String(employee.hourlyRate ?? payrollSettings.hourlyRates[employee.employmentType] ?? 0),
     });
     setErrorMessage(null);
     setSuccessMessage(null);
@@ -590,6 +650,7 @@ function AdminEmployeeRegistrationContent() {
                       <p className="mt-1 text-sm text-[#475569]">
                         {employee.email}
                         <span className="ml-4">{employee.employmentType}</span>
+                        <span className="ml-4">{employee.payrollMode === "disabled" ? "給与未設定" : `時給 ${formatCurrency(employee.hourlyRate ?? payrollSettings.hourlyRates[employee.employmentType] ?? 0)}`}</span>
                         <span className="ml-4 font-mono">
                           業務スキル {formatScore(employee.workScore)}
                         </span>
@@ -602,6 +663,7 @@ function AdminEmployeeRegistrationContent() {
                       <button
                         type="button"
                         onClick={() => openEditModal(employee)}
+                        disabled={isPayrollLoading}
                         className="inline-flex h-8 items-center gap-2 rounded-md border border-black/10 bg-white px-3 text-xs font-semibold shadow-sm transition hover:bg-[#f7f8fb]"
                       >
                         <PencilIcon />
@@ -627,7 +689,7 @@ function AdminEmployeeRegistrationContent() {
       {isEmployeeModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 px-4 py-8">
           <form
-            className="w-full max-w-[560px] rounded-xl bg-white p-6 shadow-xl"
+            className="max-h-[calc(100dvh-4rem)] w-full max-w-[560px] overflow-y-auto rounded-xl bg-white p-6 shadow-xl"
             onSubmit={handleSubmit}
           >
             <div className="flex items-start justify-between gap-4">
@@ -722,6 +784,8 @@ function AdminEmployeeRegistrationContent() {
               value={form.workScore}
               onChange={(workScore) => setForm({ ...form, workScore })}
             />
+
+            <EmployeePayrollField id="employee-create" form={form} onChange={setForm} />
 
             <button
               type="submit"
@@ -905,6 +969,8 @@ function AdminEmployeeRegistrationContent() {
               value={editForm.workScore}
               onChange={(workScore) => setEditForm({ ...editForm, workScore })}
             />
+
+            <EmployeePayrollField id="employee-edit" form={editForm} onChange={setEditForm} />
 
             <div className="mt-8 grid gap-3 sm:grid-cols-2">
               <button

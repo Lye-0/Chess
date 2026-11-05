@@ -502,7 +502,7 @@ function ShiftRequestRow({
               </span>
             )}
           </p>
-          {payroll && (
+          {payroll?.isPayCalculated && (
             <p className="mt-1 text-sm font-semibold text-[#00a63e]">
               {hasActualPay && (
                 <span className="mr-2 text-xs text-[#94a3b8] line-through">
@@ -860,6 +860,8 @@ function EmployeePageContent() {
     defaultShiftRequestSettings,
   );
   const [isLoading, setIsLoading] = useState(true);
+  const [isCompatibilityEnabled, setIsCompatibilityEnabled] = useState(false);
+  const [payrollEnabled, setPayrollEnabled] = useState(false);
   const [isPayrollLoading, setIsPayrollLoading] = useState(true);
   const [now, setNow] = useState(() => new Date());
   const [displayMonth, setDisplayMonth] = useState(() => getMonthStart(new Date()));
@@ -894,6 +896,7 @@ function EmployeePageContent() {
 
     async function loadData() {
       setIsLoading(true);
+      setIsCompatibilityEnabled(false);
       setIsPayrollLoading(true);
       setCurrentRequests([]);
       setCurrentSlots([]);
@@ -912,6 +915,10 @@ function EmployeePageContent() {
         setCalendarRequests(calendarMonthData.requests);
         setCalendarSlots(calendarMonthData.slots);
         setShiftRequestSettings(currentMonthData.shiftRequestSettings);
+        setPayrollEnabled(currentMonthData.payrollEnabled);
+        setIsCompatibilityEnabled(
+          currentMonthData.compatibilitySettings.employeeEvaluationEnabled,
+        );
       } catch (error) {
         console.error(error);
       } finally {
@@ -1259,7 +1266,7 @@ function EmployeePageContent() {
                       </span>
                     )}
                   </p>
-                  {nearestRequestPayroll && (
+                  {nearestRequestPayroll?.isPayCalculated && (
                     <p className="mt-1 text-sm font-semibold text-[#00a63e]">
                       {hasNearestActualPay && (
                         <span className="mr-2 text-xs text-[#94a3b8] line-through">
@@ -1292,14 +1299,16 @@ function EmployeePageContent() {
             toneClassName="bg-[#eef2ff] text-[#1d4ed8]"
           />
 
-          <EmployeeFeatureCard
-            href="/employee/compatibility"
-            icon={<CompatibilityIcon />}
-            title="一緒に働きやすさ設定"
-            description="一緒に働く人との相性を入力します"
-            actionLabel="設定する"
-            toneClassName="bg-[#f0fdf4] text-[#00a63e]"
-          />
+          {isCompatibilityEnabled && (
+            <EmployeeFeatureCard
+              href="/employee/compatibility"
+              icon={<CompatibilityIcon />}
+              title="一緒に働きやすさ設定"
+              description="一緒に働く人との相性を入力します"
+              actionLabel="設定する"
+              toneClassName="bg-[#f0fdf4] text-[#00a63e]"
+            />
+          )}
 
           <EmployeeFeatureCard
             icon={<ListIcon />}
@@ -1352,12 +1361,12 @@ function EmployeePageContent() {
             description={`${currentYear}年${currentDate.getMonth() + 1}月の終了済みシフト`}
             minutes={monthlyWorkMinutes}
           />
-          <PayCard
+          {payrollEnabled && <PayCard
             title="今月のお給料"
             description={`${currentYear}年${currentDate.getMonth() + 1}月の終了済みシフト`}
             amount={monthlyPay}
             isLoading={isPayrollLoading}
-          />
+          />}
         </section>
       </div>
     </main>

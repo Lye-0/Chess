@@ -16,6 +16,7 @@
 # next.js
 /.next/
 /.next-emulator/
+/.next-security/
 /out/
 
 # production

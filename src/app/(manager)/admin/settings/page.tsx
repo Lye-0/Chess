@@ -4,6 +4,12 @@ import type { FormEvent, ReactNode } from "react";
 import { Suspense, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { auth } from "@/lib/firebase";
+import {
+  defaultCompatibilitySettings,
+  subscribeCompatibilitySettings,
+  updateCompatibilitySettings,
+  type CompatibilitySettings,
+} from "@/lib/compatibilitySettings";
 import { deleteManagerOrganization } from "@/lib/managerOrganizations";
 import {
   defaultPayrollSettings,
@@ -127,15 +133,18 @@ function ToggleSwitch({
   checked,
   disabled,
   onChange,
+  label,
 }: {
   checked: boolean;
   disabled: boolean;
   onChange: (checked: boolean) => void;
+  label?: string;
 }) {
   return (
     <button
       type="button"
       role="switch"
+      aria-label={label}
       aria-checked={checked}
       disabled={disabled}
       onClick={() => onChange(!checked)}
@@ -245,6 +254,14 @@ function AdminSettingsContent() {
     defaultShiftRequestSettings,
   );
   const [isLoadingSettings, setIsLoadingSettings] = useState(true);
+  const [compatibilitySettings, setCompatibilitySettings] = useState<CompatibilitySettings>(
+    defaultCompatibilitySettings,
+  );
+  const [compatibilitySettingsOrganizationId, setCompatibilitySettingsOrganizationId] = useState<string | null>(null);
+  const isLoadingCompatibilitySettings = compatibilitySettingsOrganizationId !== organizationId;
+  const [isSavingCompatibilitySettings, setIsSavingCompatibilitySettings] = useState(false);
+  const [compatibilitySettingsMessage, setCompatibilitySettingsMessage] = useState("");
+  const [compatibilitySettingsErrorMessage, setCompatibilitySettingsErrorMessage] = useState("");
   const [isLoadingPayroll, setIsLoadingPayroll] = useState(true);
   const [isLoadingShiftRequestSettings, setIsLoadingShiftRequestSettings] = useState(true);
   const [isSavingSettings, setIsSavingSettings] = useState(false);
@@ -334,6 +351,42 @@ function AdminSettingsContent() {
       setSettingsErrorMessage("おすすめ設定の保存に失敗しました。");
     } finally {
       setIsSavingSettings(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!currentOrganization) return;
+
+    return subscribeCompatibilitySettings(
+      (nextSettings) => {
+        setCompatibilitySettings(nextSettings);
+        setCompatibilitySettingsOrganizationId(organizationId);
+        setCompatibilitySettingsErrorMessage("");
+      },
+      (error) => {
+        console.error(error);
+        setCompatibilitySettingsErrorMessage("相互評価設定の読み込みに失敗しました。画面を再読み込みしてください。");
+      },
+      organizationId,
+    );
+  }, [currentOrganization, organizationId]);
+
+  async function saveCompatibilitySettings(nextSettings: CompatibilitySettings) {
+    const previousSettings = compatibilitySettings;
+    setCompatibilitySettings(nextSettings);
+    setIsSavingCompatibilitySettings(true);
+    setCompatibilitySettingsMessage("");
+    setCompatibilitySettingsErrorMessage("");
+
+    try {
+      await updateCompatibilitySettings(nextSettings, organizationId);
+      setCompatibilitySettingsMessage("相互評価設定を保存しました。");
+    } catch (error) {
+      console.error(error);
+      setCompatibilitySettings(previousSettings);
+      setCompatibilitySettingsErrorMessage("相互評価設定の保存に失敗しました。");
+    } finally {
+      setIsSavingCompatibilitySettings(false);
     }
   }
 
@@ -699,8 +752,50 @@ function AdminSettingsContent() {
           </SettingsAccordion>
 
           <SettingsAccordion
+            title="相互評価設定"
+            description="従業員の「一緒に働きやすさ設定」の利用を切り替えます"
+            status={
+              <span className="text-sm font-semibold text-[#1763ff]">
+                {isSavingCompatibilitySettings
+                  ? "保存中..."
+                  : isLoadingCompatibilitySettings
+                    ? compatibilitySettingsErrorMessage ? "読み込み失敗" : "読み込み中..."
+                    : compatibilitySettings.employeeEvaluationEnabled ? "オン" : "オフ"}
+              </span>
+            }
+          >
+            {compatibilitySettingsMessage && (
+              <p role="status" className="rounded-md bg-[#ecfdf3] px-4 py-3 text-sm font-semibold text-[#15803d]">
+                {compatibilitySettingsMessage}
+              </p>
+            )}
+            {compatibilitySettingsErrorMessage && (
+              <p role="alert" className="rounded-md bg-[#fff1f2] px-4 py-3 text-sm font-semibold text-[#be123c]">
+                {compatibilitySettingsErrorMessage}
+              </p>
+            )}
+            <div className="mt-4 flex items-center justify-between gap-4 rounded-lg border border-black/10 px-4 py-4">
+              <div>
+                <p className="font-semibold">従業員の相互評価を有効にする</p>
+                <p className="mt-1 text-sm text-[#717182]">
+                  オフにすると、従業員は相互評価の閲覧・入力・保存ができなくなります。
+                </p>
+              </div>
+              <ToggleSwitch
+                label="従業員の相互評価を有効にする"
+                checked={compatibilitySettings.employeeEvaluationEnabled}
+                disabled={isLoadingCompatibilitySettings || isSavingCompatibilitySettings}
+                onChange={(checked) => saveCompatibilitySettings({ employeeEvaluationEnabled: checked })}
+              />
+            </div>
+            <p className="mt-3 text-xs leading-relaxed text-[#717182]">
+              入力済みの評価は保持され、再度オンにすると引き続き利用できます。
+            </p>
+          </SettingsAccordion>
+
+          <SettingsAccordion
             title="給与設定"
-            description="雇用形態ごとの時給と深夜割増"
+            description="従業員共通の深夜割増と、既存従業員向けの共通時給"
             status={
               isSavingPayroll ? (
                 <span className="text-sm font-semibold text-[#1763ff]">
@@ -720,6 +815,10 @@ function AdminSettingsContent() {
               </p>
             )}
 
+            <p className="mt-4 text-sm leading-relaxed text-[#717182]">
+              従業員ごとの時給と「設定しない」は、従業員登録画面の追加・編集から変更できます。
+              個別の時給が優先され、給与未設定の従業員には共通時給を適用しません。
+            </p>
             <form className="mt-6 space-y-5" onSubmit={handlePayrollSubmit}>
               <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
                 {employmentTypes.map((employmentType) => (
