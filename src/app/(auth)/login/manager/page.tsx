@@ -1,9 +1,11 @@
 "use client";
 
+import { FirebaseError } from "firebase/app";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   FormEvent,
+  MouseEvent,
   Suspense,
   useEffect,
   useMemo,
@@ -12,6 +14,7 @@ import {
 } from "react";
 import {
   getIdTokenResult,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signOut,
 } from "firebase/auth";
@@ -29,6 +32,55 @@ import {
 
 const verificationEmailSentMessage =
   "確認メールを送信しました。メール内のリンクを開いてからログインしてください。";
+const originBlockedMessage =
+  "このURLからの認証は許可されていません。許可されたURLで開き直してください。";
+
+function getManagerAuthErrorMessage(
+  error: unknown,
+  phase: "sign-in" | "verification" | "password-reset",
+) {
+  if (error instanceof FirebaseError) {
+    if (
+      error.code.startsWith("auth/requests-from-referer-") &&
+      error.code.endsWith("-are-blocked.")
+    ) {
+      return originBlockedMessage;
+    }
+
+    switch (error.code) {
+      case "auth/network-request-failed":
+      case "auth/timeout":
+        return "認証サービスに接続できません。通信環境を確認して、もう一度お試しください。";
+      case "auth/too-many-requests":
+        return "ログインの試行回数が上限に達しました。時間をおいてもう一度お試しください。";
+      case "auth/invalid-api-key":
+      case "auth/app-not-authorized":
+      case "auth/unauthorized-domain":
+      case "auth/operation-not-allowed":
+      case "auth/configuration-not-found":
+        return "認証サービスの接続設定に問題があります。管理者にお問い合わせください。";
+      case "auth/web-storage-unsupported":
+        return "ブラウザーの保存領域を利用できません。別のブラウザーでお試しください。";
+      case "auth/invalid-email":
+        return "メールアドレスの形式を確認してください。";
+      case "auth/invalid-credential":
+      case "auth/user-not-found":
+      case "auth/wrong-password":
+      case "auth/missing-password":
+        if (phase === "sign-in") {
+          return "メールアドレスまたはパスワードが正しくありません。";
+        }
+    }
+  }
+
+  if (phase === "password-reset") {
+    return "再設定メールを送信できませんでした。時間をおいてもう一度お試しください。";
+  }
+
+  return phase === "verification"
+    ? "ログイン後の認証情報を確認できませんでした。もう一度ログインしてください。"
+    : "ログインを完了できませんでした。時間をおいてもう一度お試しください。";
+}
 
 function ManagerLoginContent() {
   const router = useRouter();
@@ -48,6 +100,8 @@ function ManagerLoginContent() {
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isResettingPassword, setIsResettingPassword] = useState(false);
+  const isBusy = isSubmitting || isResettingPassword;
   const email = emailOverride ?? rememberedLogin?.email ?? "";
   const shouldRememberLogin =
     shouldRememberLoginOverride ?? rememberedLogin !== null;
@@ -60,12 +114,47 @@ function ManagerLoginContent() {
 
   const verificationEmailSent =
     searchParams.get("verificationEmailSent") === "1";
-  const displayMessage = verificationEmailSent
-    ? verificationEmailSentMessage
-    : message;
+  const displayMessage =
+    message || (verificationEmailSent ? verificationEmailSentMessage : "");
+
+  const handlePasswordReset = async (event: MouseEvent<HTMLButtonElement>) => {
+    if (isBusy) return;
+    const emailInput = event.currentTarget.form?.elements.namedItem("email");
+    if (!(emailInput instanceof HTMLInputElement)) return;
+    emailInput.value = emailInput.value.trim();
+    if (!emailInput.reportValidity()) return;
+    const submittedEmail = emailInput.value;
+
+    setError("");
+    setMessage("");
+    setIsResettingPassword(true);
+    const resetMessage =
+      "入力したメールアドレスが登録されている場合、パスワード再設定メールが届きます。迷惑メールフォルダーも確認してください。";
+
+    try {
+      await sendPasswordResetEmail(auth, submittedEmail);
+      setMessage(resetMessage);
+    } catch (resetError) {
+      // Keep the response identical for registered and unregistered addresses.
+      if (
+        resetError instanceof FirebaseError &&
+        resetError.code === "auth/user-not-found"
+      ) {
+        setMessage(resetMessage);
+      } else {
+        console.warn("Manager password reset failed", {
+          code: resetError instanceof FirebaseError ? resetError.code : "unknown",
+        });
+        setError(getManagerAuthErrorMessage(resetError, "password-reset"));
+      }
+    } finally {
+      setIsResettingPassword(false);
+    }
+  };
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (isBusy) return;
     setError("");
     setMessage("");
     setIsSubmitting(true);
@@ -73,6 +162,7 @@ function ManagerLoginContent() {
     const formData = new FormData(event.currentTarget);
     const submittedEmail = String(formData.get("email") ?? "").trim();
     const submittedPassword = String(formData.get("password") ?? "");
+    let didSignIn = false;
 
     try {
       const userCredential = await signInWithEmailAndPassword(
@@ -80,6 +170,7 @@ function ManagerLoginContent() {
         submittedEmail,
         submittedPassword,
       );
+      didSignIn = true;
       await userCredential.user.reload();
       const tokenResult = await getIdTokenResult(userCredential.user, true);
       const isEmailVerified =
@@ -100,8 +191,14 @@ function ManagerLoginContent() {
         clearRememberedManagerLogin();
       }
       router.push("/manager/select-organization");
-    } catch {
-      setError("メールアドレスまたはパスワードが正しくありません。");
+    } catch (loginError) {
+      console.warn("Manager login failed", {
+        code: loginError instanceof FirebaseError ? loginError.code : "unknown",
+        phase: didSignIn ? "verification" : "sign-in",
+      });
+      setError(
+        getManagerAuthErrorMessage(loginError, didSignIn ? "verification" : "sign-in"),
+      );
     } finally {
       setIsSubmitting(false);
     }
@@ -160,6 +257,15 @@ function ManagerLoginContent() {
             </span>
           </label>
 
+          <button
+            type="button"
+            onClick={handlePasswordReset}
+            disabled={isBusy}
+            className="self-start text-sm font-semibold text-blue-600 transition hover:text-blue-700 disabled:cursor-not-allowed disabled:text-slate-400"
+          >
+            {isResettingPassword ? "再設定メールを送信中" : "パスワードを忘れた場合"}
+          </button>
+
           <label className="flex items-center gap-3 text-sm font-semibold text-slate-600">
             <input
               type="checkbox"
@@ -178,13 +284,27 @@ function ManagerLoginContent() {
           </label>
 
           {displayMessage && (
-            <p className="rounded-xl bg-blue-50 px-4 py-3 text-sm text-blue-700">
+            <p
+              role="status"
+              className="rounded-xl bg-blue-50 px-4 py-3 text-sm text-blue-700"
+            >
               {displayMessage}
             </p>
           )}
           {error && (
-            <p className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-700">
+            <p
+              role="alert"
+              className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-700"
+            >
               {error}
+              {process.env.NODE_ENV === "development" && error === originBlockedMessage && (
+                <a
+                  href="http://localhost:3000/login/manager"
+                  className="mt-2 block font-semibold underline underline-offset-2"
+                >
+                  localhostで開き直す
+                </a>
+              )}
             </p>
           )}
 
@@ -197,7 +317,7 @@ function ManagerLoginContent() {
             </Link>
             <button
               type="submit"
-              disabled={isSubmitting}
+              disabled={isBusy}
               className="h-11 min-w-28 rounded-xl bg-slate-950 px-5 text-sm font-bold text-white shadow-sm transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-300"
             >
               {isSubmitting ? "確認中" : "次へ"}

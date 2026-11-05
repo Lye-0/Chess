@@ -24,6 +24,7 @@ import {
 import { type OrganizationPosition } from "@/lib/managerOrganizations";
 import { fetchEmployeeShiftData } from "@/lib/employeeApi";
 import { defaultShiftRequestSettings } from "@/lib/shiftRequestSettings";
+import { EmployeeShiftQuickEntry } from "@/components/EmployeeShiftQuickEntry";
 
 const weekdays = ["日", "月", "火", "水", "木", "金", "土"];
 const monthFormatter = new Intl.DateTimeFormat("ja-JP", {
@@ -755,6 +756,7 @@ function EmployeeShiftRequestContent() {
   const [displayMonth, setDisplayMonth] = useState(() => getMonthStart(new Date()));
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [draftSlots, setDraftSlots] = useState<DraftShift[]>([]);
+  const [inputMode, setInputMode] = useState<"list" | "calendar">("list");
   const [now, setNow] = useState(() => new Date());
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
   const [withdrawConfirmRequest, setWithdrawConfirmRequest] = useState<ShiftRequest | null>(null);
@@ -934,7 +936,38 @@ function EmployeeShiftRequestContent() {
     () => getMonthCalendarDays(displayMonth),
     [displayMonth],
   );
-  const todayDate = useMemo(() => toDateString(new Date()), []);
+  const todayDate = toDateString(now);
+
+  function reviewDrafts() {
+    const invalid = draftSlots.find((draft) =>
+      !isValidShiftTimeRange(draft.startTime, draft.endTime) ||
+      (draft.isEmployeeGenerated && positions.length > 0 && !positions.some((position) => position.id === draft.positionId)),
+    );
+    if (invalid) {
+      setErrorMessage(`${getCalendarDayLabel(invalid.date)}の開始・終了時間とポジションを入力してください。不要な入力はクリアできます。`);
+      return;
+    }
+    if (draftSlots.some((draft) => !isShiftStartInFuture(draft))) {
+      setErrorMessage("過去または開始済みのシフトが含まれています。該当の入力をクリアしてください。");
+      return;
+    }
+    if (!employeeGeneratedRequestsEnabled && draftSlots.some((draft) => draft.isEmployeeGenerated)) {
+      setErrorMessage("募集枠なしのシフト希望は現在送信できません。募集パターンを選び直してください。");
+      return;
+    }
+    const unique = new Set<string>();
+    for (const draft of draftSlots) {
+      const key = JSON.stringify([draft.date, draft.startTime, draft.endTime, draft.positionId]);
+      if (unique.has(key) || requests.some((request) => request.date === draft.date && request.startTime === draft.startTime && request.endTime === draft.endTime && request.positionId === draft.positionId)) {
+        setErrorMessage(`${getCalendarDayLabel(draft.date)}に同じ日時・ポジションの希望が重複しています。不要な入力をクリアしてください。`);
+        return;
+      }
+      unique.add(key);
+    }
+    setDraftSlots(sortSlots(draftSlots));
+    setErrorMessage(null);
+    setIsConfirmOpen(true);
+  }
 
   function changeDisplayMonth(offset: number) {
     setIsSlotsLoading(true);
@@ -1236,7 +1269,7 @@ function EmployeeShiftRequestContent() {
   }
 
   return (
-    <main className="min-h-screen overflow-x-hidden bg-[#f4f7fa] text-[#030213]">
+    <main className="min-h-screen overflow-x-hidden bg-[#f4f7fa] pb-24 text-[#030213]">
       <header className="border-b border-black/10 bg-white shadow-sm">
         <div className="mx-auto flex w-full max-w-[1248px] min-w-0 items-center justify-between gap-3 px-4 py-4 sm:px-6 lg:px-0">
           <Link
@@ -1257,18 +1290,32 @@ function EmployeeShiftRequestContent() {
           <header>
             <h1 className="text-lg font-semibold sm:text-xl">希望シフト入力</h1>
             <p className="mt-1 text-xs leading-relaxed text-[#717182] sm:text-sm">
-              {employee.organization} {employee.department}の募集シフト枠から希望を選択してください
+              {employee.name}さん · 働ける日をまとめて入力し、内容を確認して送信できます
             </p>
           </header>
 
           {errorMessage && (
-            <div className="mt-5 rounded-md border border-[#ffb3b3] bg-[#fff1f1] px-4 py-3 text-sm text-[#b00020]">
+            <div role="alert" className="sticky top-2 z-20 mt-5 rounded-md border border-[#ffb3b3] bg-[#fff1f1] px-4 py-3 text-sm text-[#b00020]">
               {errorMessage}
             </div>
           )}
 
-          <div className="mt-5 grid min-w-0 gap-4 sm:mt-6 sm:gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
+          <div className="mt-5 inline-flex max-w-full gap-1 rounded-lg bg-[#eef0f4] p-1" aria-label="入力方法">
+            <button type="button" aria-pressed={inputMode === "list"} onClick={() => setInputMode("list")} className={`min-h-11 rounded-md px-3 text-sm font-semibold ${inputMode === "list" ? "bg-white shadow-sm" : "text-[#717182]"}`}>日付順に入力</button>
+            <button type="button" aria-pressed={inputMode === "calendar"} onClick={() => setInputMode("calendar")} className={`min-h-11 rounded-md px-3 text-sm font-semibold ${inputMode === "calendar" ? "bg-white shadow-sm" : "text-[#717182]"}`}>カレンダーから選ぶ</button>
+          </div>
+          <div className="mt-5 grid min-w-0 items-start gap-4 sm:mt-6 sm:gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
             <div className="min-w-0 space-y-4">
+              {inputMode === "list" ? (
+                <EmployeeShiftQuickEntry
+                  month={displayMonth} today={todayDate} slots={requestableSlots}
+                  requests={requests} drafts={draftSlots} positions={positions}
+                  allowCustom={employeeGeneratedRequestsEnabled} loading={isLoading}
+                  onMonthChange={changeDisplayMonth}
+                  onChange={(drafts) => { setDraftSlots(drafts); setErrorMessage(null); }}
+                  onWithdraw={openWithdrawConfirm}
+                />
+              ) : (<>
               <EmployeeShiftCalendar
                 displayMonth={displayMonth}
                 days={calendarDays}
@@ -1389,9 +1436,10 @@ function EmployeeShiftRequestContent() {
                   カレンダーから日付を選択してください
                 </section>
               )}
+              </>)}
             </div>
 
-            <div className="min-w-0 space-y-4">
+            <div className="min-w-0 space-y-4 xl:sticky xl:top-4">
               <section className="w-full max-w-full min-w-0 overflow-hidden rounded-lg border border-black/10 bg-white p-3 sm:p-4">
                 <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3">
                   <div className="min-w-0">
@@ -1408,7 +1456,7 @@ function EmployeeShiftRequestContent() {
                   <div className="flex min-h-40 flex-col items-center justify-center text-center text-sm text-[#717182] sm:min-h-72">
                   <p>まだシフト希望がありません</p>
                     <p className="mt-1 text-xs sm:text-sm">
-                    日付を選び、時間ビューから募集枠を追加してください
+                    働ける日の時間を入力するか、勤務パターンを選んでください
                   </p>
                 </div>
               ) : (
@@ -1445,15 +1493,16 @@ function EmployeeShiftRequestContent() {
                   </div>
 
                       <p className="mt-6 text-xs text-[#717182] sm:text-sm">
-                    ※ 送信後は管理者が応募者の中から承認します。
+                    ※ 送信したシフトは確定反映されます。送信前に内容をご確認ください。
                   </p>
                   <button
                     type="button"
-                      onClick={() => setIsConfirmOpen(true)}
+                      onClick={reviewDrafts}
+                      disabled={isLoading || isSubmitting}
                       className="mt-3 inline-flex h-10 w-full items-center justify-center gap-2 rounded-md bg-[#030213] px-4 text-sm font-semibold text-white"
                   >
                     <SendIcon />
-                    シフト希望を送信（{draftSlots.length}件）
+                    入力内容を確認（{draftSlots.length}件）
                   </button>
                 </div>
               )}
@@ -1463,10 +1512,15 @@ function EmployeeShiftRequestContent() {
         </section>
       </div>
 
+      {draftSlots.length > 0 && !isConfirmOpen && (
+        <div className="fixed inset-x-0 bottom-0 z-30 border-t border-black/10 bg-white px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-lg xl:hidden">
+          <button type="button" disabled={isLoading || isSubmitting} onClick={reviewDrafts} className="mx-auto flex min-h-11 w-full max-w-2xl items-center justify-center gap-2 rounded-lg bg-[#030213] px-4 text-sm font-semibold text-white disabled:opacity-50"><SendIcon />入力内容を確認（{draftSlots.length}件）</button>
+        </div>
+      )}
 
       {withdrawConfirmRequest && (
         <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/75 px-4 py-8 sm:items-center">
-          <section className="max-h-[calc(100vh-2rem)] w-full max-w-[512px] overflow-y-auto rounded-xl bg-white p-6 shadow-xl">
+          <section role="dialog" aria-modal="true" aria-label="撤回の確認" className="max-h-[calc(100vh-2rem)] w-full max-w-[512px] overflow-y-auto rounded-xl bg-white p-6 shadow-xl">
             <div className="flex items-start justify-between gap-4">
               <div className="flex items-center gap-2">
                 <WarningIcon />
@@ -1536,7 +1590,7 @@ function EmployeeShiftRequestContent() {
 
       {isConfirmOpen && (
         <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/75 px-4 py-8 sm:items-center">
-          <section className="max-h-[calc(100vh-2rem)] w-full max-w-[512px] overflow-y-auto rounded-xl bg-white p-6 shadow-xl">
+          <section role="dialog" aria-modal="true" aria-label="送信の確認" className="max-h-[calc(100vh-2rem)] w-full max-w-[512px] overflow-y-auto rounded-xl bg-white p-6 shadow-xl">
             <div className="flex items-start justify-between gap-4">
               <div className="flex items-center gap-2">
                 <WarningIcon />
@@ -1552,7 +1606,7 @@ function EmployeeShiftRequestContent() {
               </button>
             </div>
             <p className="mt-2 text-sm text-[#717182]">
-              以下のシフト希望を送信します。送信後は変更できません。
+              以下のシフトを送信し、管理者側のシフト表へ確定反映します。送信後は従業員側から変更できません。
             </p>
 
             <div className="mt-6 space-y-3">
@@ -1580,7 +1634,7 @@ function EmployeeShiftRequestContent() {
             </div>
 
             <p className="mt-6 text-sm text-[#717182]">
-              ※ 管理者が承認後、シフトが確定します。
+              ※ 管理者は反映後に時間を調整できます。
             </p>
 
             <div className="mt-6 grid gap-3 sm:grid-cols-2">

@@ -629,6 +629,7 @@ async function verifyShiftAtomicity(db, appUrl) {
         positionName: "原子性検証ポジション",
         capacity: 1,
         requestCount: 0,
+        approvedCount: 0,
       }),
       organization.collection("shiftSlots").doc(payloadSlotId).set({
         date,
@@ -638,6 +639,7 @@ async function verifyShiftAtomicity(db, appUrl) {
         positionName: "原子性検証ポジション",
         capacity: 1,
         requestCount: 0,
+        approvedCount: 0,
       }),
     ]);
 
@@ -676,6 +678,15 @@ async function verifyShiftAtomicity(db, appUrl) {
       (await organization.collection("shiftSlots").doc(slotId).get()).data()
         ?.requestCount === 1,
       "同一枠のrequestCountが1へ収束していません。",
+    );
+    assert(
+      (await organization.collection("shiftSlots").doc(slotId).get()).data()
+        ?.approvedCount === 1,
+      "従業員入力が自動承認されていません。",
+    );
+    assert(
+      firstRequests.docs[0].data().status === "承認済",
+      "従業員入力が管理者シフトへ自動反映されていません。",
     );
     assert(
       (await organization.collection("shiftRequestKeys").get()).size === 1,
@@ -723,6 +734,15 @@ async function verifyShiftAtomicity(db, appUrl) {
       "同一payload内の重複slotIdsが1件へ収束していません。",
     );
     assert(
+      (await organization.collection("shiftSlots").doc(payloadSlotId).get())
+        .data()?.approvedCount === 1,
+      "同一payload内のシフトが自動承認されていません。",
+    );
+    assert(
+      finalRequests.docs.every((snapshot) => snapshot.data().status === "承認済"),
+      "提出したシフトの一部が管理者シフトへ自動反映されていません。",
+    );
+    assert(
       (await organization.collection("shiftRequestKeys").get()).size === 3,
       "申請3件に対する一意キー3件が作成されていません。",
     );
@@ -751,9 +771,10 @@ async function verifyShiftAtomicity(db, appUrl) {
       unassignedRequests.docs.every((snapshot) => {
         const data = snapshot.data();
         return data.positionName === "" && data.employeeGenerated === true &&
-          data.status === "希望済" && data.slotId === "";
+          data.status === "承認済" && data.autoApproved === true &&
+          data.approvedAt && data.slotId === "";
       }),
-      "ポジションなし希望の保存内容が不正です。",
+      "ポジションなしシフトの自動反映内容が不正です。",
     );
     const shiftDataResponse = await fetch(appUrl + "/api/employee/shift-data", {
       headers: { cookie }, signal: AbortSignal.timeout(requestTimeoutMs),
@@ -795,9 +816,9 @@ async function verifyShiftAtomicity(db, appUrl) {
       body: JSON.stringify({ requestId: withdrawnRequest.id }),
       signal: AbortSignal.timeout(requestTimeoutMs),
     });
-    assert(withdrawResponse.status === 200 && !(await withdrawnRequest.ref.get()).exists,
-      "ポジションなし希望を撤回できません。");
-    console.log("[security:emulator] shift requests without registered positions: PASS");
+    assert(withdrawResponse.status === 409 && (await withdrawnRequest.ref.get()).exists,
+      "自動確定済みシフトを従業員が撤回できました。");
+    console.log("[security:emulator] auto-approved shift requests: PASS");
   } finally {
     const requestSnapshots = await organization.collection("shiftRequests").get();
     const keySnapshots = await organization.collection("shiftRequestKeys").get();

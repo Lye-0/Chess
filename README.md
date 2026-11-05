@@ -369,6 +369,10 @@ npm run dev
 
 <http://localhost:3000> をブラウザで開きます。
 
+管理者ログインで「このURLからの認証は許可されていません」と表示される場合は、FirebaseのAPIキーに設定されたウェブサイトの制限を確認してください。IPアドレスのURLで開いている場合は、まず <http://localhost:3000/login/manager> で開き直してください。Next.jsの `allowedDevOrigins` は、FirebaseのAPIキーの許可設定とは別です。
+
+localhostや公開サイトでも拒否される場合は、Google Cloud Consoleの「APIとサービス」→「認証情報」で、このアプリが使用するAPIキーの「ウェブサイトの制限」に対象URLが含まれているか確認します。許可するURLは、使用する環境に合わせて `http://localhost:3000/*` や `https://chess-nine-xi.vercel.app/*` のように指定します。詳細は [FirebaseのAPIキーの管理](https://firebase.google.com/docs/projects/api-keys) を参照してください。
+
 ### エミュレーターモードで起動する
 
 ```bash

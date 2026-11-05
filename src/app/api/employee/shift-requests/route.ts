@@ -152,6 +152,7 @@ function createRequestKeyId(
 }
 
 class ShiftSlotUnavailableError extends Error {}
+class ShiftSlotCapacityError extends Error {}
 
 export async function POST(request: Request) {
   try {
@@ -433,7 +434,7 @@ export async function POST(request: Request) {
         slotStates.set(candidate.slot!.id, { slotRef, slotSnapshot });
       }
 
-      const requestCountBySlot = new Map<string, number>();
+      const createdCountBySlot = new Map<string, number>();
       let createdCount = 0;
       let skippedCount = 0;
 
@@ -467,7 +468,9 @@ export async function POST(request: Request) {
           employeeEmail: String(employee.email ?? ""),
           employmentType,
           payrollSnapshot,
-          status: "希望済",
+          status: "承認済",
+          autoApproved: true,
+          approvedAt: submittedAt,
           submittedDate,
           submittedAt,
           dedupeKey: candidate.dedupeKey,
@@ -510,26 +513,40 @@ export async function POST(request: Request) {
 
         if (candidate.kind === "slot") {
           const slotId = candidate.slot!.id;
-          requestCountBySlot.set(
+          createdCountBySlot.set(
             slotId,
-            (requestCountBySlot.get(slotId) ?? 0) + 1,
+            (createdCountBySlot.get(slotId) ?? 0) + 1,
           );
         }
         createdCount += 1;
       }
 
-      for (const [slotId, createdForSlot] of requestCountBySlot) {
+      for (const [slotId, createdForSlot] of createdCountBySlot) {
         const slotState = slotStates.get(slotId);
-        const storedRequestCount = Number(
-          slotState.slotSnapshot.data()?.requestCount ?? 0,
-        );
+        const slotData = slotState.slotSnapshot.data() ?? {};
+        const storedRequestCount = Number(slotData.requestCount ?? 0);
+        const storedApprovedCount = Number(slotData.approvedCount ?? 0);
+        const storedCapacity = Number(slotData.capacity ?? 0);
         const requestCount =
           Number.isFinite(storedRequestCount) && storedRequestCount >= 0
             ? storedRequestCount
             : 0;
+        const approvedCount =
+          Number.isFinite(storedApprovedCount) && storedApprovedCount >= 0
+            ? storedApprovedCount
+            : 0;
+        const capacity =
+          Number.isFinite(storedCapacity) && storedCapacity >= 0
+            ? storedCapacity
+            : 0;
+
+        if (approvedCount + createdForSlot > capacity) {
+          throw new ShiftSlotCapacityError();
+        }
 
         transaction.update(slotState.slotRef, {
           requestCount: requestCount + createdForSlot,
+          approvedCount: approvedCount + createdForSlot,
           updatedAt: submittedAt,
         });
       }
@@ -547,6 +564,13 @@ export async function POST(request: Request) {
       return NextResponse.json(
         { error: "選択されたシフト枠が見つかりません。" },
         { status: 404 },
+      );
+    }
+
+    if (error instanceof ShiftSlotCapacityError) {
+      return NextResponse.json(
+        { error: "選択されたシフト枠は定員に達しています。" },
+        { status: 409 },
       );
     }
 
