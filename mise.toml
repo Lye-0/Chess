@@ -1,4 +1,4 @@
 [tools]
 java = "temurin-21.0.12+101.0.LTS"
-node = "24.22.1"
+node = "24.24.0"
 "npm:firebase-tools" = "15.34.0"
